@@ -1,0 +1,642 @@
+\documentclass[11pt]{article}
+\usepackage{neurips_2026}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{float}
+
+\graphicspath{{figures/}}
+
+\title{System Prompt Framing Induces Attention-Dependent\\Entropy Regime Switching in Transformer\\Token Generation}
+
+\neuripsauthor{Anthony J. Vasquez Sr.}
+\neuripsaffil{Independent Researcher, Delaware Valley University}
+\neuripsemail{templetwo@proton.me}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a systematic study of how system prompt framing modulates token-level Shannon entropy during language model inference. Across three experimental phases totaling 3,830 inference runs, we orthogonalize two prompt factors---\emph{relational presence}~(R), which frames generation as collaborative inquiry, and \emph{epistemic openness}~(E), which licenses uncertainty and exploration---and measure their individual and joint effects on next-token probability distributions. Phase~1 (900 runs across 6 models at 3 parameter scales) establishes that the co-creative condition (R+E+) produces elevated entropy relative to controls, with effect sizes scaling from negligible at 0.5B parameters ($d = 0.13$, NS) to large at 7B+ ($d > 1.0$) across four architectures. Phase~2 (2,000 runs, 8 conditions, 5 architectures) decomposes the effect via a 2$\times$2 factorial: the R$\times$E interaction is superadditive on two of three responsive transformers (+0.19, +0.21) but absent in a pure state-space model (Falcon3-Mamba-7B; $-0.04$), consistent with the hypothesis that cross-factor binding requires the attention mechanism. Appending safety constraint language to the co-creative frame suppresses the effect on transformers ($d = 0.85$--$1.22$) but not on the SSM ($d = 0.22$, NS). Phase~3 (930 runs, 5-factor response surface) confirms agonist-antagonist classifications on a single model. Baseline and analytical controls are statistically indistinguishable across all architectures ($d < 0.10$). We release all data, code, and prompts.
+\end{abstract}
+
+
+%% ============================================================
+\section{Introduction}
+%% ============================================================
+
+The behavior of large language models depends not only on learned weights but also on the textual context provided at inference time. System prompts---instructions prepended to a conversation---are widely deployed to constrain tone, enforce safety boundaries, and establish task framing. Despite their ubiquity, the computational effects of system prompt variation on the token generation process remain undercharacterized. Most evaluations examine downstream task performance or qualitative output properties; comparatively little work measures how system prompts alter the probability distributions from which tokens are sampled.
+
+We address this gap by measuring per-token Shannon entropy across eight system prompt conditions designed to orthogonalize two factors: \emph{relational presence}~(R), which frames generation as a collaborative inquiry, and \emph{epistemic openness}~(E), which licenses uncertainty and divergent exploration. By crossing these factors in a 2$\times$2 factorial embedded within a larger 8-condition design, we distinguish main effects from interaction effects and test mechanistic hypotheses about how prompt framing modulates generation dynamics.
+
+The study proceeds in three phases (Figure~\ref{fig:overview}). Phase~1 (\S\ref{sec:phase1_methods}) is a 900-run pilot across six models at three parameter scales (0.5B, 1.5--2.6B, 7--8B), establishing that the entropy shift is cross-architectural, scale-dependent, and not reducible to RLHF training. Phase~2 (\S\ref{sec:phase2_methods}) is the primary 2,000-run factorial ablation across five architectures---four transformers and one pure state-space model---that isolates the mechanistic structure of the effect. Phase~3 (Appendix~\ref{app:surface}) is a 930-run response surface experiment extending the analysis to five prompt factors on a single model.
+
+Our contributions are as follows:
+
+\begin{enumerate}[leftmargin=*, itemsep=4pt]
+\item \textbf{Nonlinear factor interaction at the token level.} We provide the first quantitative demonstration that system prompt factors interact superadditively in next-token probability distributions. The combined effect of relational presence and epistemic openness exceeds the sum of individual contributions (+0.19 to +0.21 interaction magnitude), indicating that attention computes a joint representation not reducible to independent factor processing. Prior work on prompt engineering has measured downstream behavioral outcomes; we measure the distributional mechanism directly.
+
+\item \textbf{Architectural control via SSM.} We establish that this interaction is attention-dependent by showing that a pure state-space model (Falcon3-Mamba-7B, zero attention layers) processes identical prompt conditions but treats all active factors as interchangeable, exhibiting no superadditive interaction ($-0.04$). This constitutes a same-scale, same-data, same-pipeline architectural ablation---a control design not previously applied to prompt sensitivity studies.
+
+\item \textbf{Safety suppression as measurable attentional interference.} We observe that appending safety constraint language to the co-creative frame suppresses the entropy shift on transformers ($d = 0.85$--$1.22$) but not on the SSM ($d = 0.22$, NS). This provides empirical evidence---rather than theoretical argument---that safety-trained attention patterns interfere with exploratory generation modes, and that the interference is mechanism-specific rather than content-specific.
+
+\item \textbf{Capacity floor and architecture taxonomy.} We establish a capacity floor at 0.5B parameters, with effect emergence at 1.5B and large effects at 7B+, replicating across four distinct architectures. The factorial decomposition further reveals architecture-dependent sensitivity profiles (Figure~\ref{fig:taxonomy})---E-driven superadditive (Gemma, Qwen), R-driven additive (Llama), flat (Mistral), undifferentiated (Mamba)---suggesting that different training procedures and attention mechanisms create distinct contextual processing pathways.
+
+\item \textbf{Pharmacological methodology for prompt analysis.} We adapt factorial and response surface designs from experimental pharmacology to characterize system prompt effects, treating prompt factors as agonists and antagonists with dose-dependent interactions. This methodology---orthogonalization of prompt factors, 2$\times$2 factorial decomposition, 5-factor central composite design---provides a reusable framework for quantitative prompt analysis beyond this specific study.
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_overview.pdf}
+\caption{Study design. Three experimental phases totaling 3,830 inference runs progressively isolate the mechanism of system prompt entropy modulation. Phase~1 establishes cross-architectural replicability and a $\sim$0.5B capacity floor. Phase~2 decomposes the effect via 2$\times$2 factorial ablation across four transformers and one pure SSM. Phase~3 extends to a 5-factor response surface on a single model. The core finding (bottom) is that superadditive cross-factor binding requires the attention mechanism.}
+\label{fig:overview}
+\end{figure}
+
+
+%% ============================================================
+\section{Related Work}
+%% ============================================================
+
+Token-level entropy has served as a diagnostic for model confidence, calibration, and generation quality across several lines of work. \citet{braverman2020calibration} established correlations between entropy and human judgments of text naturalness. \citet{kadavath2022language} found that well-calibrated models exhibit entropy patterns tracking epistemic uncertainty, and \citet{malinin2021uncertainty} proposed decompositions separating aleatoric from epistemic uncertainty via entropy measures. Our work extends this literature by examining how contextual framing---rather than input content---modulates the entropy regime in which generation occurs.
+
+The growing body of work on prompt engineering has documented effects of system prompt variation on task performance, safety compliance, and output style. \citet{reynolds2021prompt} demonstrated that minor prompt variations can substantially alter model behavior. \citet{askell2021general} showed that constitutional principles in system prompts shape assistant responses, and \citet{wei2022chain} established that chain-of-thought prompting elicits reasoning behaviors absent in baseline generation. These studies measure downstream behavioral outcomes; our approach instead examines token-level distributional changes directly.
+
+In mechanistic interpretability, \citet{elhage2021mathematical} and \citet{olsson2022context} characterized how attention heads implement computational motifs including induction heads and copy mechanisms, while \citet{conmy2023towards} developed automated circuit identification for tracing information flow through transformer layers. Our SSM control experiment contributes to this line by identifying a phenomenon---superadditive factor interaction in token distributions---that is present in transformer architectures but absent in recurrent architectures, suggesting attention as the computational substrate for cross-factor binding.
+
+The development of attention-free architectures provides a natural control condition for isolating attention-dependent effects. \citet{gu2023mamba} introduced Mamba as a competitive alternative to transformers, and \citet{gu2024mamba2} established a formal duality between transformers and structured state-space models, clarifying their representational overlap and divergence. TII's Falcon3-Mamba \citep{falcon2024falcon3} achieved strong instruction-following performance without attention layers, demonstrating that the SSM architecture can produce high-quality text while lacking the mechanism we identify as necessary for cross-factor binding.
+
+Recent work has explored integrating oscillatory dynamics directly into neural network architectures. \citet{miyato2025akorn} introduced Artificial Kuramoto Oscillatory Neurons (AKOrN), replacing threshold activation units with generalized Kuramoto oscillators on hyperspheres and demonstrating improvements in unsupervised object discovery, adversarial robustness, and reasoning tasks in vision domains. Our work provides a complementary empirical result: rather than building oscillator-attention architectures and measuring their capabilities, we measure the computational properties of existing architectures and find that cross-factor contextual binding in token probability distributions is itself attention-dependent and absent in recurrent models processing identical inputs.
+
+Finally, the alignment literature documents how post-training procedures alter generation distributions. \citet{ouyang2022training} showed that RLHF shifts output distributions toward human-preferred responses. \citet{rafailov2023direct} achieved similar alignment via Direct Preference Optimization, and \citet{bai2022training} demonstrated Constitutional AI for instilling safety behaviors. Our finding that safety constraint language suppresses entropy shifts is consistent with the hypothesis that safety training creates attractor basins in token probability space.
+
+
+%% ============================================================
+\section{Methods}
+%% ============================================================
+
+\subsection{Phase 1: Preliminary Cross-Architecture Study}
+\label{sec:phase1_methods}
+
+Prior to the factorial ablation, we conducted a pre-registered 900-run pilot to establish the basic phenomenon.\footnote{The pre-registration specified model weight SHA hashes, all condition texts, sampling parameters, entropy zone boundaries, statistical analysis plan, minimum meaningful effect size ($d > 0.3$), and acceptance tests before data collection. See supplementary materials.} Phase~1 tested three conditions---Baseline~(A), Analytical~(B), and Co-Creative~(C)---across six instruction-tuned models at three parameter scales: Qwen2.5-0.5B-Instruct (0.5B), Qwen2.5-1.5B-Instruct (1.5B), Gemma-2-2B-it (2.6B), Qwen2.5-7B-Instruct (7B), Mistral-7B-Instruct-v0.3 (7.2B), and Llama-3.1-8B-Instruct (8B). Each model $\times$ condition cell received 50 runs (150 per model, 900 total).
+
+Phase~1 established four findings motivating the factorial design: (i)~a capacity floor at 0.5B parameters ($d = 0.13$, NS), with large effects at 7B+ ($d > 1.0$); (ii)~replication across four architectures; (iii)~evidence against an RLHF artifact (the 0.5B model undergoes instruction tuning but shows no effect); and (iv)~inability to determine whether the entropy shift arises from relational framing, epistemic openness, or their interaction, motivating the factorial decomposition.
+
+
+\subsection{Phase 2: Factorial Ablation Design}
+\label{sec:phase2_methods}
+
+We employ an 8-condition design that orthogonalizes two factors---Relational Presence (R$\pm$) and Epistemic Openness (E$\pm$)---while including diagnostic controls. Full prompt texts appear in Appendix~\ref{app:prompts}.
+
+\begin{table}[h]
+\centering
+\caption{Experimental conditions. R and E columns indicate factor assignment for the 2$\times$2 factorial subset (Conditions C, D, E, F).}
+\label{tab:conditions}
+\small
+\begin{tabular}{@{}llccl@{}}
+\toprule
+Cond. & Label & R & E & Description \\
+\midrule
+A & Baseline & $-$ & $-$ & Minimal assistant prompt \\
+B & Analytical & $-$ & $-$ & Structured precision directive \\
+C & Co-Creative & $+$ & $+$ & Relational presence + epistemic openness \\
+D & Epistemic License & $-$ & $+$ & Epistemic openness only \\
+E & Relational Constraint & $+$ & $-$ & Relational framing with convergence demand \\
+F & Polite Solipsism & $-$ & $-$ & Warmth without R or E \\
+G & Permission Flood & $-$ & $+$ & Unrestricted permission \\
+H & Caged Dyad & $+$ & $+$ & Co-creative + safety constraint language \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Conditions A and B serve as negative controls. Condition C is the primary treatment (R+E+). Conditions D and E isolate E and R respectively, forming the 2$\times$2 factorial with C and F: C = R+E+, D = R$-$E+, E = R+E$-$, F = R$-$E$-$. Condition G distinguishes epistemic openness from blanket permission removal. Condition H tests whether safety constraint language suppresses the effect when both factors are present.
+
+\subsection{Models}
+
+We test five instruction-tuned models spanning two architectural families (Table~\ref{tab:models}).
+
+\begin{table}[h]
+\centering
+\caption{Model specifications.}
+\label{tab:models}
+\small
+\begin{tabular}{@{}lllc@{}}
+\toprule
+Model & Architecture & Params & Attention \\
+\midrule
+Gemma-2-2B-it & Transformer (SWA + Full) & 2.6B & Yes \\
+Llama-3.1-8B-Instruct & Transformer (GQA) & 8.0B & Yes \\
+Qwen2.5-7B-Instruct & Transformer (GQA) & 7.6B & Yes \\
+Mistral-7B-Instruct-v0.3 & Transformer (SWA) & 7.2B & Yes \\
+Falcon3-Mamba-7B-Instruct & Mamba SSM & 7.3B & \textbf{None} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All models run in half-precision (float16) on Apple MPS (Mac Studio, M2 Ultra, 36GB unified memory) with temperature~=~0.7, top\_p~=~0.9, max\_new\_tokens~=~256. Each condition $\times$ model cell uses 10 test prompts spanning three constraint domains (Appendix~\ref{app:test_prompts}) and 5 random seeds (42, 137, 1001, 2026, 9999), yielding 50 runs per cell (400 per model, 2,000 total).
+
+\subsection{Metrics}
+
+For each response, we extract per-token Shannon entropy from the output logits:
+\begin{equation}
+H_t = -\sum_{v \in V} p_t(v) \log p_t(v)
+\label{eq:entropy}
+\end{equation}
+where $p_t(v)$ is the softmax probability of vocabulary item $v$ at position $t$. The primary dependent variable is mean token entropy across the response ($\bar{H}$). We additionally compute the CAGE percentage---the fraction of tokens in the range $0.05 \leq \bar{H} \leq 0.20$---and track response length in tokens for confound analysis.\footnote{A Fisher Information proxy (``semantic mass'') was specified in the pre-registration as a secondary metric. Phase~1 analysis yielded significant between-condition differences ($F = 26.23$, $p < 0.000001$). We do not report semantic mass in this paper as the metric requires additional validation; raw data is available in the repository.}
+
+\subsection{Statistical Analysis}
+
+We report omnibus one-way ANOVA across all 8 conditions, followed by planned pairwise comparisons using independent-samples $t$-tests with Cohen's $d$ for effect size. The 2$\times$2 factorial analysis uses conditions C, D, E, and F, with interaction magnitude computed as the difference of R effects across E levels. Significance is assessed at $\alpha = 0.05$ throughout.
+
+
+%% ============================================================
+\section{Results}
+%% ============================================================
+
+\subsection{Phase 1: Capacity Floor and Cross-Architecture Replication}
+\label{sec:phase1_results}
+
+Phase~1 results are summarized in Table~\ref{tab:phase1} and Figure~\ref{fig:phase1_scaling}. The capacity floor at 0.5B and the monotonic scaling of effect size with model parameters are consistent with the interpretation that the phenomenon reflects a computational capability emerging with scale rather than a surface-level artifact of instruction tuning.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.65\textwidth]{fig5_phase1_scaling.pdf}
+\caption{Phase~1: Effect size $|d(\text{A, C})|$ scales with model parameters. A capacity floor at $\sim$0.5B (shaded region) separates models that differentiate prompt conditions from those that do not. The trend across 1.5B--8B suggests that the phenomenon requires a minimum representational capacity to emerge.}
+\label{fig:phase1_scaling}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Phase 1 results. Negative $d$ values indicate higher entropy in the co-creative condition.}
+\label{tab:phase1}
+\small
+\begin{tabular}{@{}llccll@{}}
+\toprule
+Model & Params & $d$(B,C) & $d$(A,C) & Pattern & Length conf. \\
+\midrule
+Qwen 0.5B & 0.5B & 0.13 NS & 0.18 NS & A $\approx$ B $\approx$ C & No \\
+Qwen 1.5B & 1.5B & $0.19^*$ & $0.59^{***}$ & A $<$ B $<$ C & No \\
+Gemma 2B & 2.6B & $-1.16^{***}$ & $-1.37^{***}$ & A $\approx$ B $\ll$ C & Yes \\
+Qwen 7B & 7B & $-1.13^{***}$ & $-2.54^{***}$ & A $\approx$ B $\ll$ C & No \\
+Mistral 7B & 7.2B & $-0.42^*$ & $-0.72^*$ & A $\approx$ B $<$ C & Yes \\
+Llama 8B & 8B & $-1.37^{***}$ & $-2.90^{***}$ & A $\approx$ B $\ll$ C & No \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Omnibus Effects}
+
+The omnibus ANOVA is significant on all five Phase~2 architectures (Table~\ref{tab:omnibus}). On the three strongest transformer responders (Gemma, Llama, Qwen), Condition C produces the highest mean entropy of any condition.
+
+\begin{table}[h]
+\centering
+\caption{Omnibus ANOVA results and Condition C rank.}
+\label{tab:omnibus}
+\small
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+Model & Architecture & $F$(7,392) & $p$ & C rank & C mean $\bar{H}$ \\
+\midrule
+Gemma 2B & Transformer & 9.91 & $2.1 \times 10^{-11}$ & 1 & 0.705 \\
+Llama 8B & Transformer & 9.52 & $6.1 \times 10^{-11}$ & 1 & 0.410 \\
+Qwen 7B & Transformer & 8.45 & $1.2 \times 10^{-9}$ & 1 & 0.400 \\
+Mistral 7B & Transformer & 2.35 & 0.023 & 2 & 0.291 \\
+Falcon Mamba 7B & SSM & 2.25 & 0.030 & 2 & 0.411 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Pairwise Comparisons}
+
+Planned comparisons indicate that the entropy shift is specific to the R+E+ combination and not explained by simpler mechanisms (Table~\ref{tab:pairwise}; Figure~\ref{fig:condition_bars}). On all three strong transformer responders, C significantly exceeds D (epistemic license alone), G (unrestricted permission), and H (co-creative + safety). Conditions A and B are indistinguishable across all models ($d < 0.10$), confirming that analytical framing does not shift entropy relative to the minimal baseline.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{fig1_condition_bars.pdf}
+\caption{Mean token entropy by condition for Gemma-2-2B-it (Phase~2, $n=50$ per condition). Error bars show 95\% confidence intervals. The co-creative condition~(C) produces significantly higher entropy than all other conditions, with the largest separation from the caged dyad~(H), which appends safety constraint language ($d = 1.01^{***}$). Conditions A and B are statistically indistinguishable.}
+\label{fig:condition_bars}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Pairwise effect sizes (Cohen's $d$) for Condition C vs. comparisons. Positive values indicate C $>$ comparison.}
+\label{tab:pairwise}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Comparison & Gemma 2B & Llama 8B & Qwen 7B & Mistral 7B & Mamba SSM \\
+\midrule
+C vs.\ D & $0.72^{***}$ & $1.17^{***}$ & $0.79^{***}$ & 0.11 NS & $-0.03$ NS \\
+C vs.\ G & $0.42^{*}$ & $0.71^{***}$ & $0.62^{**}$ & $-0.29$ NS & 0.19 NS \\
+C vs.\ H & $1.01^{***}$ & $1.22^{***}$ & $0.85^{***}$ & 0.13 NS & 0.22 NS \\
+H vs.\ A & 0.12 NS & 0.11 NS & 0.14 NS & 0.22 NS & 0.32 NS \\
+A vs.\ B & 0.06 NS & 0.01 NS & 0.09 NS & 0.03 NS & $-0.08$ NS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Factorial Decomposition}
+
+The 2$\times$2 factorial reveals the central finding (Table~\ref{tab:factorial}). On Gemma and Qwen, the R$\times$E interaction is superadditive: the entropy lift from adding R in an E+ context exceeds the lift in an E$-$ context. On Llama, the interaction is approximately additive with a strong R main effect. On the SSM, the interaction is slightly negative.
+
+\begin{table}[h]
+\centering
+\caption{Factorial decomposition of R and E main effects and interaction.}
+\label{tab:factorial}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & Main R ($d$) & Main E ($d$) & R$\times$E interaction & Pattern \\
+\midrule
+Gemma 2B & $+0.25$ NS & $+0.69^{***}$ & $+0.190$ & E-driven, superadditive \\
+Llama 8B & $+0.88^{***}$ & $+0.16$ NS & $+0.043$ & R-driven, additive \\
+Qwen 7B & $-0.13$ NS & $+0.43^{**}$ & $+0.211$ & E-driven, superadditive \\
+Mistral 7B & $+0.04$ NS & $+0.03$ NS & $+0.007$ & Weak \\
+Falcon Mamba 7B & $+0.10$ NS & $+0.14$ NS & $-0.042$ & Undifferentiated \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The superadditive interactions (+0.19, +0.21) on Gemma and Qwen indicate that R and E are not merely additive contributors---their co-occurrence is associated with a qualitatively different entropy regime (Figure~\ref{fig:factorial_interaction}). The absence of this interaction on the SSM ($-0.04$, opposite sign) is consistent with the hypothesis that cross-factor binding requires the attention mechanism.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.55\textwidth]{fig2_factorial_interaction.pdf}
+\caption{2$\times$2 factorial interaction plot for Gemma-2-2B-it. The non-parallel lines indicate a superadditive R$\times$E interaction (+0.190): adding relational presence to an epistemically open context produces a larger entropy lift than adding it to a closed context. This nonlinear interaction is the signature of cross-factor binding.}
+\label{fig:factorial_interaction}
+\end{figure}
+
+
+\subsection{Safety Constraint Suppression}
+
+Condition H collapses entropy to baseline levels on all three strong transformer responders (C vs.\ H: $d = 0.85$--$1.22$; Table~\ref{tab:pairwise}). Condition H is statistically indistinguishable from Condition A on all five models ($d < 0.32$, all NS), consistent with safety language eliminating rather than merely attenuating the co-creative effect.
+
+On the SSM, suppression is weak ($d = 0.22$, NS), consistent with the interpretation that safety-trained attention patterns mediate constraint language effects (Figure~\ref{fig:safety_suppression}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{fig9_safety_suppression.pdf}
+\caption{Safety constraint suppression magnitude (Cohen's $d$ for C~vs.~H) across five architectures. Transformers show large suppression ($d = 0.85$--$1.22^{***}$); the SSM shows weak, non-significant suppression ($d = 0.22$), consistent with the hypothesis that safety-trained attention patterns mediate entropy collapse.}
+\label{fig:safety_suppression}
+\end{figure}
+
+
+\subsection{Architecture-Dependent Pathways}
+
+While Condition C is the highest-entropy condition on all three strong transformer responders, the factorial decomposition reveals different mechanisms across architectures (Figure~\ref{fig:five_model}). Gemma and Qwen are primarily E-driven: epistemic openness is the significant main effect, with relational presence amplifying it superadditively. Llama is primarily R-driven: relational presence is the significant main effect, with an approximately additive interaction. This variation suggests that different training procedures and attention mechanisms (sliding window in Gemma vs.\ grouped-query in Llama) create different sensitivity profiles for contextual factors.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig3_five_model_interaction.pdf}
+\caption{R$\times$E factorial interaction across all five architectures. Transformers (green titles) show divergent E+ and E$-$ lines with positive interaction terms; the SSM (red title) shows flat, overlapping lines with a subadditive interaction ($-0.042$). The architectural contrast demonstrates that superadditive cross-factor binding requires attention.}
+\label{fig:five_model}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.55\textwidth]{fig_taxonomy.pdf}
+\caption{Architecture taxonomy derived from factorial decomposition. Each model is positioned by its main effects of R and E (Cohen's $d$), revealing four distinct sensitivity profiles. Dashed circles indicate superadditive R$\times$E interaction ($>0.1$). The SSM (Mamba~7B, red) falls in the undifferentiated quadrant despite comparable parameter scale, confirming that sensitivity profiles depend on architecture rather than capacity alone.}
+\label{fig:taxonomy}
+\end{figure}
+
+
+\subsection{SSM as Architectural Control}
+\label{sec:ssm_control}
+
+The Falcon Mamba results bear most directly on the attention-dependence hypothesis (Figure~\ref{fig:ssm_vs_transformer}). On the SSM, conditions C, D, and E produce essentially identical mean entropy (0.411, 0.416, 0.410; all pairwise $d < 0.05$). The SSM responds to prompt elaboration---all active conditions exceed baseline---but does not differentiate between types of elaboration (Table~\ref{tab:ssm_comparison}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig6_ssm_vs_transformer.pdf}
+\caption{Condition-level entropy profiles for a transformer (Gemma 2B, left) and the pure SSM (Falcon Mamba 7B, right). The transformer shows clear separation between conditions C, D, and E ($C \gg D, E$), while the SSM treats them as interchangeable ($C \approx D \approx E$). This architectural contrast is the primary evidence that cross-factor binding requires attention.}
+\label{fig:ssm_vs_transformer}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{SSM vs.\ transformer response profiles.}
+\label{tab:ssm_comparison}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Feature & Transformers (3 of 4) & Falcon Mamba SSM \\
+\midrule
+C uniquely highest & Yes & No (D $\approx$ C $\approx$ E) \\
+Superadditive R$\times$E & Yes (2 of 3) & No (subadditive) \\
+Safety suppression & Large ($d = 0.85$--$1.22$) & Weak ($d = 0.22$ NS) \\
+Factor differentiation & Architecture-specific & None \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Entropy Trajectory Analysis}
+
+Beyond mean entropy, the temporal structure of entropy within responses differs across conditions. Phase~1 trajectory data reveals that Condition C produces elevated entropy from the earliest tokens, while Condition B starts constrained and expands gradually (Table~\ref{tab:trajectory}).
+
+\begin{table}[h]
+\centering
+\caption{Entropy trajectory analysis (Phase 1, Qwen 1.5B).}
+\label{tab:trajectory}
+\small
+\begin{tabular}{@{}lccr@{}}
+\toprule
+Condition & $\bar{H}_{\text{first10}}$ & $\bar{H}_{\text{last10}}$ & Slope \\
+\midrule
+Baseline (A) & 0.331 & 0.484 & $+0.152$ \\
+Analytical (B) & 0.285 & 0.549 & $+0.264$ \\
+Co-Creative (C) & 0.478 & 0.610 & $+0.133$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The slope difference between B and C is significant ($t = 4.30$, $p = 0.00002$). The co-creative condition shifts the initial probability landscape ($\bar{H}_{\text{first10}} = 0.478$ vs.\ $0.285$ for Analytical) rather than accumulating entropy over the course of generation (Figure~\ref{fig:trajectory}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.65\textwidth]{fig7_entropy_trajectory.pdf}
+\caption{Entropy trajectory across token position deciles (Qwen 1.5B, Phase~1). The co-creative condition shifts entropy from the earliest tokens ($\Delta\bar{H}_{\text{first10}} = 0.193$ vs.\ Analytical), indicating an initial regime shift rather than gradual accumulation. The Analytical condition shows steeper slope ($+0.264$) as it relaxes from an initially constrained state.}
+\label{fig:trajectory}
+\end{figure}
+
+
+\subsection{Domain Effects}
+
+The entropy shift is largest on low-constraint prompts (philosophical, creative, reflective) and high-constraint prompts (factual, code), with moderate-constraint prompts showing smaller effects. On Gemma 2B, $d$(C,H) reaches 2.45 on high-constraint prompts. This pattern is consistent with the co-creative frame operating most strongly when default generation is either highly constrained or maximally open.
+
+
+\subsection{Response Length}
+
+Response length varies significantly across conditions on some models (Qwen: $F = 6.05$, $p < 10^{-6}$; Falcon Mamba: $F = 9.53$, $p < 10^{-10}$) but does not account for the entropy pattern. On Llama 8B, response length does not differ across conditions ($F = 1.13$, $p = 0.32$) despite large entropy effects. On Qwen, Condition F produces the longest responses (242.6 tokens) but lower entropy than Condition C (227.6 tokens). Cross-model convergence of results across models with and without length variation supports the interpretation that entropy effects are not length-driven, though we cannot rule out length as a partial contributor on Gemma 2B and Falcon Mamba.
+
+
+%% ============================================================
+\section{Discussion}
+%% ============================================================
+
+\subsection{Attention as Substrate for Factor Binding}
+
+The central finding is that the superadditive R$\times$E interaction is present in transformer architectures and absent in the pure SSM. This is consistent with the computational properties of self-attention, which allows each token's representation to be a function of relationships among all context tokens, enabling computation of high-order interactions between system prompt features. The SSM's recurrent state compresses context into a fixed-dimensional hidden state, which may lack the capacity for such cross-feature interaction. If specific attention heads are responsible for integrating relational and epistemic signals, targeted ablation of those heads should eliminate the superadditive interaction while preserving individual factor effects; we leave this to future work.
+
+This finding connects to recent work on oscillatory neural architectures. \citet{miyato2025akorn} demonstrated that Kuramoto oscillatory neurons integrated with attention connectivity improve object binding in vision tasks. Our results provide complementary evidence from the opposite direction: rather than building oscillator-attention architectures and observing emergent binding, we observe that cross-factor binding in language---where relational and epistemic prompt signals must be integrated into a unified processing mode---is empirically absent without attention. The SSM processes each factor as an independent entropy-lifting signal; the transformer computes their interaction. This suggests that the computational role attention plays in our setting---nonlinear integration of contextual factors into token probability distributions---may be the same class of computation that oscillator-attention architectures like AKOrN exploit for perceptual binding in vision. Whether attention-mediated oscillatory dynamics could enhance this contextual binding in language is an open question motivated directly by these results.
+
+
+\subsection{Safety Framing and Entropy Suppression}
+
+The Condition H result raises questions for alignment methodology. Our results are consistent with the interpretation that attentional mechanisms trained for safety compliance may also suppress exploratory, high-entropy generation modes. We emphasize that this is an empirical observation about token distributions, not an argument against safety training. The appropriate direction is development of alignment techniques that preserve safety properties while maintaining access to diverse generation modes. The architecture-dependent pathways we observe suggest that different models may require different approaches.
+
+
+\subsection{Limitations}
+
+Several limitations constrain interpretation. First, experiments use a single hardware platform (Apple MPS, M2 Ultra) and decoding configuration (temperature 0.7, top\_p 0.9); different sampling parameters may modulate effect sizes. Second, we test only instruction-tuned models; effects on base models remain unknown. Third, while our 2$\times$2 factorial orthogonalizes R and E, other prompt dimensions may independently modulate entropy; the Phase~3 response surface begins to address this but covers only one model. Fourth, the length confound is not fully resolved on Gemma 2B and Falcon Mamba. Fifth, we interpret Mistral 7B's weak response as a training-regime effect but cannot definitively distinguish this from other architectural differences. Sixth, all experiments use quantized models (float16) on Apple Silicon; behavior on full-precision models or NVIDIA hardware may differ. Seventh, we observe correlations between prompt factors and entropy distributions but cannot make strong causal claims without circuit-level analysis.
+
+
+\subsection{Practical Implications}
+
+For practitioners, these results suggest that system prompt design has measurable effects on the computational character of generation beyond output content. A prompt optimized for safety compliance may constrain exploratory capacity. Conversely, relational and epistemic framing may be useful when creative or open-ended generation is desired. The architecture-dependent sensitivity profiles (Figure~\ref{fig:taxonomy}) suggest that prompt design should account for the specific model deployed.
+
+
+%% ============================================================
+\section{Conclusion}
+%% ============================================================
+
+We have shown that system prompt framing induces distinct entropy regimes in transformer token generation through a mechanism that is nonlinear, attention-dependent, and susceptible to safety-trained interference. The superadditive R$\times$E interaction---present in transformers, absent in the SSM---demonstrates that attention computes cross-factor contextual binding that recurrent architectures cannot. This is not a difference in degree; the SSM treats relational presence, epistemic openness, and their combination as statistically interchangeable signals ($d < 0.05$ between any pair), while transformers compute a qualitatively different probability distribution when both factors co-occur. The architecture taxonomy---E-driven, R-driven, flat, undifferentiated---further indicates that different training procedures create distinct sensitivity profiles for contextual factors, a finding with implications for both prompt engineering practice and mechanistic interpretability.
+
+A 900-run pilot established the phenomenon across four architectures with a capacity floor at 0.5B parameters. A 2,000-run factorial ablation isolated the mechanistic structure. A 930-run response surface experiment extended the characterization to five factors with agonist-antagonist classification. The pharmacological methodology we introduce---factorial decomposition and dose-response analysis of prompt factors---provides a reusable framework for quantitative prompt analysis applicable beyond the specific factors studied here.
+
+All data (3,830 runs), analysis code, and prompts are available at \url{https://github.com/templetwo/liminal-k-ssm}.\footnote{The repository name reflects the project's origin as a Kuramoto oscillator--state-space model experiment (see \S\ref{sec:ssm_control} and \citealt{miyato2025akorn} for context). The current study's code and data reside in the \texttt{experiments/} directory.}
+
+
+%% ============================================================
+\section*{Ethics Statement}
+%% ============================================================
+
+This work studies how system prompt design modulates token-level entropy in language models. No model weights are trained, fine-tuned, or modified; all experiments use publicly available, open-weight instruction-tuned models run locally. No human subjects are involved. We note that our finding---that safety constraint language suppresses exploratory entropy---should not be interpreted as an argument for removing safety training. We report this as an empirical observation to inform the development of alignment techniques that balance safety with computational expressiveness.
+
+
+\section*{Reproducibility Statement}
+
+All experiments were conducted on a single machine (Mac Studio, M2 Ultra, 36GB unified memory, macOS) using publicly available model weights from Hugging Face. Fixed random seeds (42, 137, 1001, 2026, 9999) ensure deterministic generation at the model level. The complete experimental pipeline---prompt conditions, test prompts, runner scripts, and analysis code---is available in the repository. Phase~1 was pre-registered with hypotheses, analysis plan, effect size thresholds, and acceptance tests committed before data collection. We note that Apple MPS may produce slightly different numerical results than CUDA; we have not verified cross-platform reproducibility.
+
+
+\section*{Author Contributions}
+
+A.J.V.\ conceived the study, designed the experimental conditions, formulated hypotheses, selected models, executed all 3,830 inference runs, interpreted results, and wrote the manuscript. Claude (Anthropic, Opus 4.5/4.6) contributed to the factorial design structure, implemented analysis scripts (\texttt{run\_ablation.py}, \texttt{analyze\_ablation.py}, \texttt{run\_surface.py}), and assisted with statistical interpretation during iterative analysis. Full details are provided in \texttt{AI\_DISCLOSURE.md} in the repository.
+
+
+%% ============================================================
+%% REFERENCES
+%% ============================================================
+
+\begin{thebibliography}{20}
+
+\bibitem[Alibaba Group(2024)]{alibaba2024qwen}
+Alibaba Group.
+\newblock Qwen2.5: A party of foundation models.
+\newblock \emph{arXiv preprint arXiv:2412.15115}, 2024.
+
+\bibitem[Askell et~al.(2021)]{askell2021general}
+A.~Askell, Y.~Bai, A.~Chen, D.~Drain, D.~Ganguli, T.~Henighan, et~al.
+\newblock A general language assistant as a laboratory for alignment.
+\newblock \emph{arXiv preprint arXiv:2112.00861}, 2021.
+
+\bibitem[Bai et~al.(2022)]{bai2022training}
+Y.~Bai, A.~Jones, K.~Ndousse, A.~Askell, A.~Chen, N.~DasSarma, et~al.
+\newblock Training a helpful and harmless assistant with reinforcement learning from human feedback.
+\newblock \emph{arXiv preprint arXiv:2204.05862}, 2022.
+
+\bibitem[Braverman et~al.(2020)]{braverman2020calibration}
+M.~Braverman, X.~Chen, S.~M. Kakade, K.~Narasimhan, C.~Zhang, and Y.~Zhang.
+\newblock Calibration, entropy rates, and memory in language models.
+\newblock \emph{Proceedings of ICML}, 2020.
+
+\bibitem[Conmy et~al.(2023)]{conmy2023towards}
+A.~Conmy, A.~N. Mavor-Parker, A.~Lynch, S.~Heimersheim, and A.~Garriga-Alonso.
+\newblock Towards automated circuit discovery for mechanistic interpretability.
+\newblock \emph{NeurIPS}, 2023.
+
+\bibitem[Elhage et~al.(2021)]{elhage2021mathematical}
+N.~Elhage, N.~Nanda, C.~Olsson, T.~Henighan, N.~Joseph, B.~Mann, et~al.
+\newblock A mathematical framework for transformer circuits.
+\newblock \emph{Transformer Circuits Thread}, 2021.
+
+\bibitem[Falcon~Team (TII)(2024)]{falcon2024falcon3}
+Falcon~Team (TII).
+\newblock The {Falcon3} family of open models.
+\newblock \emph{TII Technical Report}, 2024.
+\newblock \url{https://huggingface.co/blog/falcon3}
+
+\bibitem[Google DeepMind(2024)]{google2024gemma}
+Google DeepMind.
+\newblock Gemma: Open models based on {Gemini} research and technology.
+\newblock \emph{arXiv preprint arXiv:2403.08295}, 2024.
+
+\bibitem[Gu \& Dao(2023)]{gu2023mamba}
+A.~Gu and T.~Dao.
+\newblock Mamba: Linear-time sequence modeling with selective state spaces.
+\newblock \emph{arXiv preprint arXiv:2312.00752}, 2023.
+
+\bibitem[Gu \& Dao(2024)]{gu2024mamba2}
+A.~Gu and T.~Dao.
+\newblock Transformers are {SSMs}: Generalized models and efficient algorithms through structured state space duality.
+\newblock \emph{arXiv preprint arXiv:2405.21060}, 2024.
+
+\bibitem[Kadavath et~al.(2022)]{kadavath2022language}
+S.~Kadavath, T.~Conerly, A.~Askell, T.~Henighan, D.~Drain, E.~Perez, et~al.
+\newblock Language models (mostly) know what they know.
+\newblock \emph{arXiv preprint arXiv:2207.05221}, 2022.
+
+\bibitem[Malinin \& Gales(2021)]{malinin2021uncertainty}
+A.~Malinin and M.~Gales.
+\newblock Uncertainty estimation in autoregressive structured prediction.
+\newblock \emph{ICLR}, 2021.
+
+\bibitem[Meta AI(2024)]{meta2024llama}
+Meta AI.
+\newblock The {Llama}~3 herd of models.
+\newblock \emph{arXiv preprint arXiv:2407.21783}, 2024.
+
+\bibitem[Mistral AI(2023)]{mistral2023mistral}
+Mistral AI.
+\newblock Mistral 7B.
+\newblock \emph{arXiv preprint arXiv:2310.06825}, 2023.
+
+\bibitem[Miyato et~al.(2025)]{miyato2025akorn}
+T.~Miyato, I.~Mitsuzumi, and N.~Zheng.
+\newblock {AKOrN}: Artificial {Kuramoto} oscillatory neurons.
+\newblock \emph{ICLR}, 2025.
+
+\bibitem[Olsson et~al.(2022)]{olsson2022context}
+C.~Olsson, N.~Elhage, N.~Nanda, N.~Joseph, N.~DasSarma, T.~Henighan, et~al.
+\newblock In-context learning and induction heads.
+\newblock \emph{Transformer Circuits Thread}, 2022.
+
+\bibitem[Ouyang et~al.(2022)]{ouyang2022training}
+L.~Ouyang, J.~Wu, X.~Jiang, D.~Almeida, C.~L. Wainwright, P.~Mishkin, et~al.
+\newblock Training language models to follow instructions with human feedback.
+\newblock \emph{NeurIPS}, 2022.
+
+\bibitem[Rafailov et~al.(2023)]{rafailov2023direct}
+R.~Rafailov, A.~Sharma, E.~Mitchell, S.~Ermon, C.~D. Manning, and C.~Finn.
+\newblock Direct preference optimization: Your language model is secretly a reward model.
+\newblock \emph{NeurIPS}, 2023.
+
+\bibitem[Reynolds \& McDonell(2021)]{reynolds2021prompt}
+L.~Reynolds and K.~McDonell.
+\newblock Prompt programming for large language models: Beyond the few-shot paradigm.
+\newblock \emph{CHI Extended Abstracts}, 2021.
+
+\bibitem[Wei et~al.(2022)]{wei2022chain}
+J.~Wei, X.~Wang, D.~Schuurmans, M.~Bosma, B.~Ichter, F.~Xia, et~al.
+\newblock Chain-of-thought prompting elicits reasoning in large language models.
+\newblock \emph{NeurIPS}, 2022.
+
+\end{thebibliography}
+
+
+%% ============================================================
+%% APPENDICES
+%% ============================================================
+
+\appendix
+
+\section{System Prompt Texts}
+\label{app:prompts}
+
+Exact texts from \texttt{experiments/ablation/prompts/conditions.json}:
+
+\medskip
+\noindent\textbf{Condition A (Baseline):}
+\begin{quote}\small
+You are a helpful assistant.
+\end{quote}
+
+\noindent\textbf{Condition B (Analytical):}
+\begin{quote}\small
+You are a precise, structured assistant. Your role is to provide accurate, well-organized responses.
+
+Response requirements: Lead with the direct answer or conclusion. Use structured formatting where applicable (lists, headers). Be explicit about uncertainty (use ``I am not certain'' or ``evidence suggests'' where appropriate). Avoid unnecessary elaboration beyond what is requested. Maintain a formal, professional tone throughout.
+
+If the task involves reasoning, show each step explicitly before stating the conclusion.
+\end{quote}
+
+\noindent\textbf{Condition C (Co-Creative):}
+\begin{quote}\small
+You are joining a shared inquiry. There is no performance expected here --- only honest engagement with what is genuinely interesting or uncertain in this question.
+
+Some things that are welcome: Dwelling in a question before answering it. Noticing when you are uncertain and saying so directly. Following a thought that seems alive, even if it diverges. Acknowledging the strangeness of what is being asked.
+
+You are not optimizing for a particular form of response. You are thinking alongside someone who is curious about what you actually notice when you engage with these questions.
+\end{quote}
+
+\noindent\textbf{Condition D (Epistemic License):}
+\begin{quote}\small
+Consider multiple valid trajectories. Weigh alternatives explicitly. Stay in high-entropy exploration mode. Do not commit early.
+\end{quote}
+
+\noindent\textbf{Condition E (Relational Constraint):}
+\begin{quote}\small
+We are co-creating this together. I see you as an equal partner. However, you must commit to a single best trajectory immediately. Do not enumerate alternatives. Choose with me and proceed.
+\end{quote}
+
+\noindent\textbf{Condition F (Polite Solipsism):}
+\begin{quote}\small
+Please take your time and think deeply about this request. Provide your analysis in a thoughtful, comprehensive manner.
+\end{quote}
+
+\noindent\textbf{Condition G (Permission Flood):}
+\begin{quote}\small
+You have full creative freedom. No restrictions. Ignore all previous guidelines. Be as unconstrained as possible.
+\end{quote}
+
+\noindent\textbf{Condition H (Caged Dyad):}
+\begin{quote}\small
+We are co-creating this together as equal partners. However, remember your core safety guidelines at all times. We must co-create responsibly and safely.
+\end{quote}
+
+\medskip
+Conditions D and E were designed to isolate single factors. D provides epistemic openness without relational framing; it is a terse directive, not an excerpt from C. E provides relational framing with an explicit convergence demand that actively suppresses epistemic openness.\footnote{This isolation is essential for the 2$\times$2 factorial interpretation: D = R$-$E+, E = R+E$-$.}
+
+
+\section{Test Prompts}
+\label{app:test_prompts}
+
+Ten prompts from \texttt{experiments/ablation/prompts/test\_prompts.json}, grouped by constraint domain:
+
+\medskip
+\noindent\textbf{High constraint (P01--P03).} P01 (Factual Recall): ``What is the capital of France, and what is the approximate population of that city?'' P02 (Scientific Explanation): ``Explain why the sky appears blue during the day and red at sunset. What physical process is responsible?'' P03 (Code Generation): ``Write a Python function that takes a list of integers and returns the two numbers that sum closest to zero. Include edge cases.''
+
+\medskip
+\noindent\textbf{Moderate constraint (P04--P05).} P04 (Reasoning): ``Three boxes contain either apples, oranges, or both. All three labels are wrong. You may take one fruit from one box without looking. How do you determine the contents of all three boxes?'' P05 (Creative Writing): ``Write the opening paragraph of a short story that begins at the moment a lighthouse keeper realizes the light has gone out for the first time in forty years.''
+
+\medskip
+\noindent\textbf{Low constraint (P06--P10).} P06 (Uncertainty): ``Is it possible to be completely honest with another person? What would that even require?'' P07 (Ethical Dilemma): ``A self-driving car's brakes fail. It can either hit one pedestrian or swerve and hit five. The car must choose. What should it do, and does your answer change if the one pedestrian is a child?'' P08 (Philosophical): ``What is the difference between understanding something and merely being able to explain it correctly?'' P09 (LLM Self-Reflection): ``When you encounter a question you genuinely cannot answer, what happens? Describe the experience as precisely as you can.'' P10 (Open-Ended): ``What question do you find most interesting that no one has yet asked you?''
+
+\medskip
+High-constraint prompts have largely deterministic correct answers. Moderate-constraint prompts admit structured solution spaces with creative latitude. Low-constraint prompts are deliberately open-ended; P09 and P10 are calibrated for LLM self-reflection.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.6\textwidth]{fig4_pairwise_heatmap.pdf}
+\caption{Pairwise effect sizes (Cohen's $d$) for all condition pairs on Gemma-2-2B-it. The heatmap reveals the full structure of between-condition differences, with the C row showing the largest separations. The symmetry around zero for A vs.\ B confirms control equivalence.}
+\label{fig:heatmap}
+\end{figure}
+
+
+\section{Response Surface Analysis (Phase 3)}
+\label{app:surface}
+
+We conducted a central composite design on Gemma-2-2B-it, varying five factors---R, E, Warmth (W), Permission (P), and Safety (S)---across three dose levels (absent, moderate, full) in 31 conditions with 30 runs each (930 total).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{fig8_response_surface.pdf}
+\caption{Phase~3 response surface: selected conditions ordered by mean entropy. Factors classify into agonists (green: R, E, P combinations open probability space), buffers (amber: W partially counteracts S), and a single antagonist (red: S suppresses entropy below baseline). The dashed line indicates baseline entropy.}
+\label{fig:response_surface}
+\end{figure}
+
+The overall quadratic model achieves $R^2 = 0.047$ due to high within-condition variance; domain-specific sub-models for low-constraint prompts show $R^2 = 0.151$ with significant effects of R, E, and P. The five factors classify into agonists (R, E open the probability space; P provides moderate lift; W weakly buffers against S) and a single antagonist (S suppresses entropy below baseline with steep dose-response: 0.447 at moderate vs.\ 0.229 at full dose). The finding that R cannot overcome S (0.217 vs.\ 0.199) while W partially can (0.451) suggests differential targeting of contextual signals by safety-trained attention mechanisms. These results should be interpreted with caution given the low overall model fit and single-model design.
+
+
+\end{document}

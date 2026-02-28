@@ -1,0 +1,91 @@
+% neurips_2026.sty - NeurIPS 2026 compatible style
+% Based on NeurIPS formatting requirements
+
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{neurips_2026}[2026/01/01 NeurIPS 2026 Style]
+
+% Page layout
+\RequirePackage[letterpaper,
+  left=1in,
+  right=1in,
+  top=1in,
+  bottom=1in
+]{geometry}
+
+% Fonts
+\RequirePackage{times}
+\RequirePackage{microtype}
+
+% Math
+\RequirePackage{amsmath}
+\RequirePackage{amssymb}
+\RequirePackage{amsfonts}
+
+% Graphics and tables
+\RequirePackage{graphicx}
+\RequirePackage{booktabs}
+\RequirePackage{multirow}
+\RequirePackage{array}
+
+% Colors
+\RequirePackage[dvipsnames]{xcolor}
+
+% Hyperlinks
+\RequirePackage[colorlinks=true,
+  linkcolor=NavyBlue,
+  citecolor=NavyBlue,
+  urlcolor=NavyBlue
+]{hyperref}
+
+% Bibliography
+\RequirePackage{natbib}
+\bibliographystyle{plainnat}
+
+% Section formatting
+\RequirePackage{titlesec}
+\titleformat{\section}{\large\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+
+% Title formatting
+\newcommand{\neuripsauthor}[1]{\def\@neuripsauthor{#1}}
+\newcommand{\neuripsaffil}[1]{\def\@neuripsaffil{#1}}
+\newcommand{\neuripsemail}[1]{\def\@neuripsemail{#1}}
+
+\renewcommand{\maketitle}{%
+  \begin{center}%
+    {\LARGE\bfseries \@title \par}%
+    \vspace{0.5cm}%
+    \ifdef{\@neuripsauthor}{%
+      {\large \@neuripsauthor \par}%
+      \vspace{0.2cm}%
+      \ifdef{\@neuripsaffil}{{\normalsize \@neuripsaffil \par}}{}%
+      \ifdef{\@neuripsemail}{{\normalsize\texttt{\@neuripsemail} \par}}{}%
+    }{}%
+    \vspace{0.5cm}%
+  \end{center}%
+}
+
+\RequirePackage{etoolbox}
+
+% Abstract environment
+\renewenvironment{abstract}{%
+  \begin{center}%
+    \textbf{Abstract}%
+  \end{center}%
+  \begin{quote}\small%
+}{%
+  \end{quote}%
+  \vspace{0.5cm}%
+}
+
+% Caption formatting
+\RequirePackage{caption}
+\captionsetup{font=small, labelfont=bf}
+
+% Footnote formatting
+\RequirePackage[bottom]{footmisc}
+
+% Line spacing
+\linespread{1.05}
+
+\endinput
