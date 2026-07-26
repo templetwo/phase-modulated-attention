@@ -97,15 +97,19 @@ class PhaseModulatedAttentionLM(nn.Module):
         self,
         input_ids: torch.Tensor,
         return_metrics: bool = False,
+        return_hidden: bool = False,
     ) -> Tuple[torch.Tensor, Optional[Dict[str, object]]]:
         """
         Args:
             input_ids: [batch, seq] token indices
             return_metrics: Whether to return diagnostic metrics
+            return_hidden: If True, return hidden states [batch, seq, hidden_dim]
+                          instead of logits. Caller is responsible for computing
+                          logits via lm_head (enables chunked cross-entropy).
 
         Returns:
-            logits: [batch, seq, vocab_size]
-            metrics: dict or None
+            If return_hidden=False: (logits [batch, seq, vocab_size], metrics)
+            If return_hidden=True:  (hidden [batch, seq, hidden_dim], metrics)
         """
         batch, seq = input_ids.shape
 
@@ -128,9 +132,12 @@ class PhaseModulatedAttentionLM(nn.Module):
             if block_metrics is not None:
                 all_metrics.append(block_metrics)
 
-        # Final norm + LM head
+        # Final norm
         h = self.final_norm(h)
-        logits = self.lm_head(h)
+
+        # Skip lm_head when caller wants hidden states (chunked CE)
+        if not return_hidden:
+            h = self.lm_head(h)
 
         # Aggregate metrics
         metrics = None
@@ -142,7 +149,7 @@ class PhaseModulatedAttentionLM(nn.Module):
                 "tau_mean": sum(m["tau_mean"] for m in all_metrics) / len(all_metrics),
             }
 
-        return logits, metrics
+        return h, metrics
 
     def count_parameters(self) -> int:
         """Count trainable parameters."""

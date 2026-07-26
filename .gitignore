@@ -45,5 +45,8 @@ Thumbs.db
 *.ckpt
 *.safetensors
 
+# Training corpora (data/corpus.jsonl is ~468 MB — regenerate, don't commit)
+data/*.jsonl
+
 # Jupyter
 .ipynb_checkpoints/

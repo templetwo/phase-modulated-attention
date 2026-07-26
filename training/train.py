@@ -16,6 +16,9 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+# MPS memory: let PyTorch allocate beyond the default watermark
+os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
+
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
@@ -26,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from pma.config import PMAConfig, TrainConfig, create_130m_config, create_350m_config
 from pma.model import PhaseModulatedAttentionLM
 from data.dataset import Tokenizer, MemmapDataset, SyntheticDataset
-from training.losses import pma_loss
+from training.losses import pma_loss, chunked_pma_loss
 from training.scheduler import cosine_warmup_scheduler
 from training.checkpoint import CheckpointManager
 
@@ -39,12 +42,17 @@ def clear_mps_cache():
 
 
 def train_step(model, batch, optimizer, scaler=None, grad_accum=1):
-    """Single training step with gradient accumulation."""
+    """Single training step with gradient accumulation.
+
+    Uses chunked cross-entropy: model returns hidden states instead of
+    logits, then we compute CE in chunks to avoid materializing the full
+    [B*T, vocab_size] tensor.
+    """
     x, y = batch
 
-    logits, metrics = model(x, return_metrics=True)
-    total_loss, ce_loss, div_loss = pma_loss(
-        logits, y,
+    hidden, metrics = model(x, return_metrics=True, return_hidden=True)
+    total_loss, ce_loss, div_loss = chunked_pma_loss(
+        hidden, model.lm_head.weight, y,
         entropy_weight=0.01,
     )
 
@@ -90,6 +98,9 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--output-dir", type=str, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--grad-accum", type=int, default=None)
+    parser.add_argument("--seq-len", type=int, default=None)
     args = parser.parse_args()
 
     # Configs
@@ -104,6 +115,17 @@ def main():
         train_config.max_steps = args.max_steps
     if args.output_dir:
         train_config.output_dir = args.output_dir
+    if args.batch_size:
+        train_config.batch_size = args.batch_size
+    if args.grad_accum:
+        train_config.gradient_accumulation = args.grad_accum
+    if args.seq_len:
+        train_config.seq_length = args.seq_len
+        model_config = PMAConfig(**{
+            **{k: v for k, v in model_config.__dict__.items()
+               if not k.startswith('_')},
+            'max_seq_len': args.seq_len,
+        })
 
     # Device
     device = torch.device(train_config.device if torch.backends.mps.is_available() else "cpu")
@@ -172,12 +194,16 @@ def main():
     )
 
     # Optimizer + scheduler
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
+    adamw_kwargs = dict(
         lr=train_config.learning_rate,
         weight_decay=train_config.weight_decay,
         betas=(0.9, 0.95),
     )
+    try:
+        optimizer = torch.optim.AdamW(model.parameters(), fused=True, **adamw_kwargs)
+        print("Using fused AdamW")
+    except RuntimeError:
+        optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
     scheduler = cosine_warmup_scheduler(
         optimizer, train_config.warmup_steps, train_config.max_steps,
         min_lr_ratio=train_config.min_lr / train_config.learning_rate,
